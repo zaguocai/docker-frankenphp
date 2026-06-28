@@ -27,7 +27,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # 拉取上游镜像的最新 digest（不下载镜像层，仅获取元数据）
       - name: Fetch upstream image digest
@@ -76,7 +76,7 @@ jobs:
       # 恢复缓存的旧 digest
       - name: Restore cached digest
         id: cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: .cache/frankenphp_digest
           key: frankenphp-digest-${{ steps.fetch.outputs.digest }}
@@ -125,7 +125,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -192,7 +192,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Write new digest to cache file
         run: |
@@ -200,7 +200,7 @@ jobs:
           echo "${{ needs.check-upstream.outputs.new_digest }}" > .cache/frankenphp_digest
 
       - name: Save digest to cache
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: .cache/frankenphp_digest
           key: frankenphp-digest-${{ needs.check-upstream.outputs.new_digest }}
