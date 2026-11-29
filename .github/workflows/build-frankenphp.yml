@@ -1,3 +1,4 @@
+
 name: Check & Build FrankenPHP Images
 
 on:
@@ -16,7 +17,6 @@ on:
 permissions:
   contents: write
 
-# 避免多个工作流同时修改 digest 文件
 concurrency:
   group: frankenphp-build-${{ github.ref }}
   cancel-in-progress: false
@@ -31,14 +31,14 @@ jobs:
     runs-on: ubuntu-latest
 
     outputs:
-      # 即使检查步骤失败或没有产生输出，也提供合法的 JSON 矩阵
-      matrix: ${{ steps.check.outputs.matrix || '{"include":[{"php_version":"none"}]}' }}
+      # 输出只包含普通版本信息，不包含任何 Secret
+      matrix: ${{ steps.check.outputs.matrix || '{"include":[{"php_version":"none","version_tag":"none"}]}' }}
       updates: ${{ steps.check.outputs.updates || '{}' }}
       has_updates: ${{ steps.check.outputs.has_updates || 'false' }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Check upstream digests
         id: check
@@ -46,7 +46,6 @@ jobs:
           FORCE_BUILD: ${{ inputs.force_build }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/frankenphp
         run: |
           python3 <<'PY'
           import json
@@ -57,9 +56,9 @@ jobs:
 
           UPSTREAM_IMAGE = os.environ["UPSTREAM_IMAGE"]
           STATE_FILE = os.environ["STATE_FILE"]
+
           DOCKERHUB_USERNAME = os.environ["DOCKERHUB_USERNAME"]
           DOCKERHUB_TOKEN = os.environ["DOCKERHUB_TOKEN"]
-          DOCKERHUB_IMAGE = os.environ["DOCKERHUB_IMAGE"]
 
           FORCE_BUILD = (
               os.environ.get("FORCE_BUILD", "false").lower() == "true"
@@ -217,41 +216,17 @@ jobs:
 
               updates[php_version] = digest
 
-              if php_version == "8.5":
-                  production_tags = [
-                      f"{DOCKERHUB_IMAGE}:php8.5",
-                      f"{DOCKERHUB_IMAGE}:{version_tag}-php8.5",
-                  ]
-
-                  development_tags = [
-                      f"{DOCKERHUB_IMAGE}:php8.5-dev",
-                      f"{DOCKERHUB_IMAGE}:{version_tag}-php8.5-dev",
-                  ]
-
-              elif php_version == "8.6":
-                  production_tags = [
-                      f"{DOCKERHUB_IMAGE}:latest",
-                      f"{DOCKERHUB_IMAGE}:php8.6",
-                      f"{DOCKERHUB_IMAGE}:{version_tag}-php8.6",
-                  ]
-
-                  development_tags = [
-                      f"{DOCKERHUB_IMAGE}:dev",
-                      f"{DOCKERHUB_IMAGE}:php8.6-dev",
-                      f"{DOCKERHUB_IMAGE}:{version_tag}-php8.6-dev",
-                  ]
-
-              else:
-                  raise RuntimeError(
-                      f"Unsupported PHP version: {php_version}"
-                  )
-
+              # 只输出普通字符串，绝不包含 Docker Hub 用户名或 Token
               matrix.append({
                   "php_version": php_version,
                   "version_tag": version_tag,
-                  "digest": digest,
-                  "production_tags": "\n".join(production_tags),
-                  "development_tags": "\n".join(development_tags),
+              })
+
+          # 无论是否有更新，都确保矩阵是非空且合法的 JSON
+          if not matrix:
+              matrix.append({
+                  "php_version": "none",
+                  "version_tag": "none",
               })
 
           matrix_json = json.dumps(
@@ -283,7 +258,6 @@ jobs:
     name: Build PHP ${{ matrix.php_version }}
     needs: check-upstream
 
-    # 只有上游检查成功且发现更新时才构建
     if: >-
       needs.check-upstream.result == 'success' &&
       needs.check-upstream.outputs.has_updates == 'true'
@@ -292,28 +266,32 @@ jobs:
 
     strategy:
       fail-fast: false
-      # 再增加一道保护，确保 fromJson 永远接收合法 JSON
-      matrix: ${{ fromJson(needs.check-upstream.outputs.matrix || '{"include":[{"php_version":"none"}]}') }}
+      matrix: ${{ fromJson(needs.check-upstream.outputs.matrix || '{"include":[{"php_version":"none","version_tag":"none"}]}') }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        if: matrix.php_version != 'none'
+        uses: actions/checkout@v6
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        if: matrix.php_version != 'none'
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        if: matrix.php_version != 'none'
+        uses: docker/setup-buildx-action@v4
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        if: matrix.php_version != 'none'
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # Production
       - name: Build and push production
-        uses: docker/build-push-action@v6
+        if: matrix.php_version != 'none'
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
@@ -322,7 +300,11 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
 
-          tags: ${{ matrix.production_tags }}
+          # PHP 8.6 额外维护 latest 标签
+          tags: |
+            ${{ format('{0}/frankenphp:php{1}', secrets.DOCKERHUB_USERNAME, matrix.php_version) }}
+            ${{ format('{0}/frankenphp:{1}-php{2}', secrets.DOCKERHUB_USERNAME, matrix.version_tag, matrix.php_version) }}
+            ${{ matrix.php_version == '8.6' && format('{0}/frankenphp:latest', secrets.DOCKERHUB_USERNAME) || '' }}
 
           build-args: |
             FRANKENPHP_VERSION=1
@@ -339,7 +321,8 @@ jobs:
 
       # Development
       - name: Build and push development
-        uses: docker/build-push-action@v6
+        if: matrix.php_version != 'none'
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
@@ -348,7 +331,11 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
 
-          tags: ${{ matrix.development_tags }}
+          # PHP 8.6 额外维护 dev 标签
+          tags: |
+            ${{ format('{0}/frankenphp:php{1}-dev', secrets.DOCKERHUB_USERNAME, matrix.php_version) }}
+            ${{ format('{0}/frankenphp:{1}-php{2}-dev', secrets.DOCKERHUB_USERNAME, matrix.version_tag, matrix.php_version) }}
+            ${{ matrix.php_version == '8.6' && format('{0}/frankenphp:dev', secrets.DOCKERHUB_USERNAME) || '' }}
 
           build-args: |
             FRANKENPHP_VERSION=1
@@ -377,7 +364,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.ref_name }}
 
