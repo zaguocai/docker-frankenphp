@@ -1,6 +1,6 @@
 # 构建参数（构建时可覆盖）
 ARG FRANKENPHP_VERSION=1.14.0
-ARG PHP_VERSION=8.5.0
+ARG PHP_VERSION=8.5
 ARG COMPOSER_VERSION=latest
 
 # ─── 1. Composer 镜像 ──────────────────────────
